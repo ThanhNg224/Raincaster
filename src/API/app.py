@@ -75,7 +75,13 @@ def predict():
         pressure = data['pressure']  
         
         
-        features = preprocess_input(max_temp, min_temp, wind, humidity, pressure)
+        features = preprocess_input(
+            pressure=pressure,
+            max_temp=max_temp,
+            min_temp=min_temp,
+            wind=wind,
+            humidity=humidity,
+        )
         prediction = svm_model.predict(features)[0]  
 
         
