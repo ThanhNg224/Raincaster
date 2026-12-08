@@ -2,7 +2,7 @@
 const nextConfig = {
     
   images: {
-    domains: ['cdn.weatherapi.com'], // Add any other domains you might use as well
+    remotePatterns: [{ protocol: 'https', hostname: 'cdn.weatherapi.com' }],
   },
 }
 

@@ -1,3 +1,6 @@
+from math import isfinite
+from pathlib import Path
+
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 import joblib
@@ -7,7 +10,7 @@ import numpy as np
 app = Flask(__name__)
 CORS(app)
 
-svm_model = joblib.load('svm_model.joblib')
+svm_model = joblib.load(Path(__file__).with_name('svm_model.joblib'))
 
 def preprocess_input(pressure, max_temp, min_temp, wind, humidity):
     
@@ -66,29 +69,30 @@ def preprocess_input(pressure, max_temp, min_temp, wind, humidity):
 
 @app.route('/predict', methods=['POST'])
 def predict():
-    try:
-        data = request.get_json()  
-        min_temp = data['min_temp']
-        humidity = data['humidity']
-        wind = data['wind']  
-        max_temp = data['max_temp']
-        pressure = data['pressure']  
-        
-        
-        features = preprocess_input(
-            pressure=pressure,
-            max_temp=max_temp,
-            min_temp=min_temp,
-            wind=wind,
-            humidity=humidity,
-        )
-        prediction = svm_model.predict(features)[0]  
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Expected a JSON object.'}), 400
 
-        
-        result = "Yes" if prediction == 1 else "No"
-        return jsonify({'prediction': result})
-    except Exception as e:
-        return jsonify({'error': str(e)})
+    readings = {}
+    for name in ('min_temp', 'max_temp', 'humidity', 'wind', 'pressure'):
+        value = data.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return jsonify({'error': f'{name} must be a finite number.'}), 400
+        try:
+            finite = isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
+            return jsonify({'error': f'{name} must be a finite number.'}), 400
+        readings[name] = value
+
+    try:
+        features = preprocess_input(**readings)
+        prediction = svm_model.predict(features)[0]
+        return jsonify({'prediction': 'Yes' if prediction == 1 else 'No'})
+    except Exception:
+        app.logger.exception('Rain prediction failed')
+        return jsonify({'error': 'Prediction unavailable.'}), 500
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run()

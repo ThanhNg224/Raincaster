@@ -3,7 +3,7 @@ import { ILocation, IWeather } from "@/interface/interface";
 import axios from "axios";
 import { motion } from "framer-motion";
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const styling1 = {
   backgroundImage: `url('/weatherCard.jpg')`,
@@ -29,120 +29,85 @@ export default function Home() {
   const [locationDetails, setLocationDetails] = useState<ILocation>({} as ILocation);
   const [rainPrediction, setRainPrediction] = useState<string>("Loading...");
 
-  const searchFieldInputHandler = (e: HTMLInputElement | any) => {
-    e.preventDefault();
-    setSearchedText(e.target.value);
-  };
+  const [weatherError, setWeatherError] = useState("");
+  const latestRequest = useRef(0);
 
-  const initial = async () => {
+  const loadWeather = useCallback(async (location: string) => {
+    const query = location.trim();
+    if (!query) return;
+
+    const requestId = ++latestRequest.current;
+    setWeatherError("");
+    setRainPrediction("Loading...");
+
+    let current: IWeather;
     try {
-      const response = await axios.get(
-        `https://api.weatherapi.com/v1/current.json?key=25910174a87a4c63a6c141019230506&q=Haiphong&aqi=nos`
-      );
-      if (response.data) {
-        setLocationDetails(response.data.location);
-        setWeatherDetails(response.data.current);
-        setSearchedText("");
-        predictRain(response.data.current);
-      }
+      const response = await axios.get<{ location: ILocation; current: IWeather }>("/api/weather", {
+        params: { q: query },
+        timeout: 7000,
+      });
+      if (requestId !== latestRequest.current) return;
+      current = response.data.current;
+      setLocationDetails(response.data.location);
+      setWeatherDetails(current);
+      setSearchedText("");
     } catch (error) {
-      console.log(error);
+      if (requestId !== latestRequest.current) return;
+      const message = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      setWeatherError(message ?? "Unable to load weather. Try again.");
+      setRainPrediction("Unavailable");
+      return;
     }
-  };
 
-  useEffect(() => {
-    initial();
+    const predictionUrl = process.env.NEXT_PUBLIC_PREDICTION_URL?.trim()
+      || "http://127.0.0.1:5000/predict";
+    try {
+      const response = await axios.post<{ prediction?: string }>(predictionUrl, {
+        min_temp: current.temp_c - 5,
+        max_temp: current.temp_c + 5,
+        humidity: current.humidity,
+        pressure: current.pressure_mb,
+        wind: current.wind_kph,
+      }, { timeout: 5000 });
+      if (requestId !== latestRequest.current) return;
+      const prediction = response.data?.prediction;
+      setRainPrediction(prediction === "Yes" || prediction === "No" ? prediction : "Unavailable");
+    } catch {
+      if (requestId === latestRequest.current) setRainPrediction("Unavailable");
+    }
   }, []);
 
-  const search = async () => {
-    try {
-      const response = await axios.get(
-        `https://api.weatherapi.com/v1/current.json?key=25910174a87a4c63a6c141019230506&q=${searchedText}&aqi=no`
-      );
-      if (response.data) {
-        setLocationDetails(response.data.location);
-        setWeatherDetails(response.data.current);
-        setSearchedText("");
-        predictRain(response.data.current);
-      }
-    } catch (error) {
-      console.log(error);
-    }
-  };
-
-  const searchWith = async (name: string | any) => {
-    try {
-      const response = await axios.get(
-        `https://api.weatherapi.com/v1/current.json?key=25910174a87a4c63a6c141019230506&q=${name}&aqi=no`
-      );
-      if (response.data) {
-        setLocationDetails(response.data.location);
-        setWeatherDetails(response.data.current);
-        setSearchedText("");
-        predictRain(response.data.current);
-      }
-    } catch (error) {
-      console.log(error);
-    }
-  };
+  useEffect(() => {
+    void loadWeather("Hai Phong");
+    return () => { latestRequest.current += 1; };
+  }, [loadWeather]);
 
   const getUserCoordinates = () => {
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords;
+    if (!navigator.geolocation) {
+      setWeatherError("Location is not available in this browser.");
+      return;
+    }
 
-        try {
-          const response = await axios.get(
-            `https://api.weatherapi.com/v1/current.json?key=25910174a87a4c63a6c141019230506&q=${latitude},${longitude}&aqi=no`
-          );
-          if (response.data) {
-            setLocationDetails(response.data.location);
-            setWeatherDetails(response.data.current);
-            setSearchedText("");
-            predictRain(response.data.current);
-          }
-        } catch (error) {
-          console.log("An error occurred while fetching the city name!", error);
-        }
-      },
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          alert("Geolocation request denied. Please reset location permission to grant access again.");
-        } else {
-          alert("Geolocation request error. Please reset location permission.");
-        }
-      }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => { void loadWeather(`${coords.latitude},${coords.longitude}`); },
+      () => setWeatherError("Unable to get your location. Search for a city instead."),
     );
   };
 
-  const predictRain = async (weatherData: IWeather) => {
-    const API_URL = 'http://127.0.0.1:5000/predict'; 
-  
-    const data = {
-      min_temp: weatherData.temp_c - 5,  // Adjust as needed
-      max_temp: weatherData.temp_c + 5,  // Adjust as needed
-      humidity: weatherData.humidity,
-      pressure: weatherData.pressure_mb,
-      wind: weatherData.wind_kph
-    };
-  
-    try {
-      const response = await axios.post(API_URL, data);
-      console.log("API Response:", response.data);  // Log the response data for debugging
-      if (response.data) {
-        setRainPrediction(response.data.prediction);
-      } else {
-        setRainPrediction("Error: No prediction data");
-      }
-    } catch (error) {
-      console.error('Error predicting rain:', error);
-      setRainPrediction("Error predicting rain");
-    }
-  };
-  
-
   return (
     <main className="flex min-h-screen w-full flex-col items-center justify-center relative bg-gradient-to-tl bg-opacity-80 bg-orange-600 from-gray-500">
+      {weatherError && (
+        <p role="alert" className="my-2 rounded bg-slate-800 px-4 py-2 text-white">
+          {weatherError}
+          {!weatherDetails?.condition && (
+            <button type="button" className="ml-3 underline" onClick={() => void loadWeather("Hai Phong")}>
+              Try again
+            </button>
+          )}
+        </p>
+      )}
       {weatherDetails?.condition && (
         <div
           className="flex lg:w-7/8 w-11/12 mx-auto rounded-tl-2xl lg:flex-row flex-col rounded-br-2xl"
@@ -200,12 +165,12 @@ export default function Home() {
               <input
                 value={searchedText}
                 type="text"
-                onChange={searchFieldInputHandler}
+                onChange={(event) => setSearchedText(event.target.value)}
                 className="text-gray-100 flex-grow bg-transparent border rounded-md px-2 py-1 border-gray-100"
                 placeholder="Search here"
               />
               <button
-                onClick={search}
+                onClick={() => void loadWeather(searchedText)}
                 className="py-1 px-4 ml-2 bg-white text-amber-600 rounded"
               >
                 Search
@@ -224,7 +189,7 @@ export default function Home() {
               <div className="my-3  flex flex-col gap-2">
                 {recentSearch.map((place: string) => (
                   <p
-                    onClick={() => searchWith(`${place}`)}
+                    onClick={() => void loadWeather(place)}
                     key={place}
                     className="cursor-pointer text-gray-100 bg-gray-700 bg-opacity-40 px-3 py-1 rounded hover:bg-gray-200 hover:text-amber-700 hover:scale-105 duration-300"
                   >
