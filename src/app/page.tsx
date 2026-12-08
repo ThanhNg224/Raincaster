@@ -23,44 +23,23 @@ const recentSearch = [
   "Nghe An",
 ];
 
+type Prediction = "loading" | "unavailable" | "Yes" | "No";
+type WeatherResult = { location: ILocation; current: IWeather };
+
 export default function Home() {
-  const [searchedText, setSearchedText] = useState<string>("");
-  const [weatherDetails, setWeatherDetails] = useState<IWeather>({} as IWeather);
-  const [locationDetails, setLocationDetails] = useState<ILocation>({} as ILocation);
-  const [rainPrediction, setRainPrediction] = useState<string>("Loading...");
-
+  const [searchedText, setSearchedText] = useState("");
+  const [weather, setWeather] = useState<WeatherResult | null>(null);
+  const [rainPrediction, setRainPrediction] = useState<Prediction>("loading");
+  const [weatherLoading, setWeatherLoading] = useState(true);
   const [weatherError, setWeatherError] = useState("");
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [locationError, setLocationError] = useState("");
+  const lastQuery = useRef("Hai Phong");
   const latestRequest = useRef(0);
+  const latestLocationAction = useRef(0);
 
-  const loadWeather = useCallback(async (location: string) => {
-    const query = location.trim();
-    if (!query) return;
-
-    const requestId = ++latestRequest.current;
-    setWeatherError("");
-    setRainPrediction("Loading...");
-
-    let current: IWeather;
-    try {
-      const response = await axios.get<{ location: ILocation; current: IWeather }>("/api/weather", {
-        params: { q: query },
-        timeout: 7000,
-      });
-      if (requestId !== latestRequest.current) return;
-      current = response.data.current;
-      setLocationDetails(response.data.location);
-      setWeatherDetails(current);
-      setSearchedText("");
-    } catch (error) {
-      if (requestId !== latestRequest.current) return;
-      const message = axios.isAxiosError<{ error?: string }>(error)
-        ? error.response?.data?.error
-        : undefined;
-      setWeatherError(message ?? "Unable to load weather. Try again.");
-      setRainPrediction("Unavailable");
-      return;
-    }
-
+  const requestPrediction = useCallback(async (current: IWeather, requestId: number) => {
+    setRainPrediction("loading");
     const predictionUrl = process.env.NEXT_PUBLIC_PREDICTION_URL?.trim()
       || "http://127.0.0.1:5000/predict";
     try {
@@ -73,53 +52,97 @@ export default function Home() {
       }, { timeout: 5000 });
       if (requestId !== latestRequest.current) return;
       const prediction = response.data?.prediction;
-      setRainPrediction(prediction === "Yes" || prediction === "No" ? prediction : "Unavailable");
+      setRainPrediction(prediction === "Yes" || prediction === "No" ? prediction : "unavailable");
     } catch {
-      if (requestId === latestRequest.current) setRainPrediction("Unavailable");
+      if (requestId === latestRequest.current) setRainPrediction("unavailable");
     }
   }, []);
 
+  const loadWeather = useCallback(async (location: string) => {
+    const query = location.trim();
+    if (!query) return;
+
+    const requestId = ++latestRequest.current;
+    latestLocationAction.current += 1;
+    lastQuery.current = query;
+    setLocationLoading(false);
+    setLocationError("");
+    setWeatherError("");
+    setWeatherLoading(true);
+
+    let result: WeatherResult;
+    try {
+      const response = await axios.get<WeatherResult>("/api/weather", {
+        params: { q: query },
+        timeout: 7000,
+      });
+      if (requestId !== latestRequest.current) return;
+      result = response.data;
+    } catch (error) {
+      if (requestId !== latestRequest.current) return;
+      const message = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      setWeatherError(message ?? "Unable to load weather. Try again.");
+      setWeatherLoading(false);
+      setRainPrediction((previous) => previous === "loading" ? "unavailable" : previous);
+      return;
+    }
+
+    setWeather(result);
+    setWeatherLoading(false);
+    void requestPrediction(result.current, requestId);
+  }, [requestPrediction]);
+
   useEffect(() => {
     void loadWeather("Hai Phong");
-    return () => { latestRequest.current += 1; };
+    return () => {
+      latestRequest.current += 1;
+      latestLocationAction.current += 1;
+    };
   }, [loadWeather]);
 
   const getUserCoordinates = () => {
     if (!navigator.geolocation) {
-      setWeatherError("Location is not available in this browser.");
+      setLocationError("Location is not available in this browser. Search for a city instead.");
       return;
     }
 
+    const actionId = ++latestLocationAction.current;
+    setLocationError("");
+    setLocationLoading(true);
     navigator.geolocation.getCurrentPosition(
-      ({ coords }) => { void loadWeather(`${coords.latitude},${coords.longitude}`); },
-      () => setWeatherError("Unable to get your location. Search for a city instead."),
+      ({ coords }) => {
+        if (actionId !== latestLocationAction.current) return;
+        void loadWeather(`${coords.latitude},${coords.longitude}`);
+      },
+      () => {
+        if (actionId !== latestLocationAction.current) return;
+        setLocationLoading(false);
+        setLocationError("Unable to get your location. Search for a city instead.");
+      },
+      { timeout: 8000, maximumAge: 60000 },
     );
   };
 
+  const weatherDetails = weather?.current;
+  const locationDetails = weather?.location;
+
   return (
-    <main className="flex min-h-screen w-full flex-col items-center justify-center relative bg-gradient-to-tl bg-opacity-80 bg-orange-600 from-gray-500">
-      {weatherError && (
-        <p role="alert" className="my-2 rounded bg-slate-800 px-4 py-2 text-white">
-          {weatherError}
-          {!weatherDetails?.condition && (
-            <button type="button" className="ml-3 underline" onClick={() => void loadWeather("Hai Phong")}>
-              Try again
-            </button>
-          )}
-        </p>
-      )}
-      {weatherDetails?.condition && (
-        <div
-          className="flex lg:w-7/8 w-11/12 mx-auto rounded-tl-2xl lg:flex-row flex-col rounded-br-2xl"
-          style={styling1}
-        >
-          <div className="lg:w-4/6 w-4/5 lg:relative bg-opacity-50 mx-auto lg:h-[560px] h-300px lg:p-0 p-3">
-            <div className=" p-1 lg:my-7 my-4 ml-16">
+    <main className="flex min-h-screen w-full flex-col items-center justify-center bg-gradient-to-tl bg-opacity-80 bg-orange-600 from-gray-500 py-8">
+      <h1 className="sr-only">Raincaster weather dashboard</h1>
+      <div
+        className="flex w-11/12 max-w-6xl flex-col rounded-2xl lg:flex-row"
+        style={styling1}
+      >
+        {weatherDetails && locationDetails ? (
+          <section aria-label="Current weather" className="relative mx-auto w-full p-3 lg:min-h-[560px] lg:w-4/6">
+            <div className="my-4 p-1 lg:my-7 lg:ml-16">
               <Image
                 src={`https:${weatherDetails?.condition?.icon}`}
                 width={150}
                 height={150}
-                alt="Weather icon"
+                alt=""
               />
             </div>
 
@@ -145,62 +168,103 @@ export default function Home() {
                   {locationDetails.localtime}
                 </p>
               </div>
-              <div className="text-md text-gray-200 lg:block hidden">
+              <div className="text-md text-gray-200">
                 <p className="lg:text-lg text-sm text-gray-100">
-                  {weatherDetails?.condition?.text}
+                  {weatherDetails.condition.text}
                 </p>
                 <small className="flex flex-col">
                   <span>Humidity: {weatherDetails.humidity}%</span>
-                  <span>Wind:{weatherDetails.wind_kph} km/h</span>
+                  <span>Wind: {weatherDetails.wind_kph} km/h</span>
                 </small>
-                <p id="prediction" className="text-gray-100 lg:text-lg text-sm">
-                  Rain Prediction: <span id="result">{rainPrediction}</span>
+                <p className="text-gray-100 lg:text-lg text-sm" role="status">
+                  Rain estimate:{" "}
+                  <span id="prediction-result">
+                    {rainPrediction === "loading" ? "Loading…" : rainPrediction === "unavailable" ? "Unavailable" : rainPrediction}
+                  </span>
                 </p>
+                {rainPrediction === "unavailable" && (
+                  <button
+                    type="button"
+                    onClick={() => void requestPrediction(weatherDetails, latestRequest.current)}
+                    disabled={weatherLoading}
+                    className="mt-2 rounded bg-slate-900 px-2 py-1 text-sm text-white underline disabled:opacity-60"
+                  >
+                    Retry rain estimate
+                  </button>
+                )}
               </div>
             </motion.div>
-          </div>
+          </section>
+        ) : (
+          <section aria-label="Current weather" className="w-full p-6 text-white lg:w-4/6">
+            <p>{weatherLoading ? "Fetching current conditions…" : "Choose a city to see its current weather."}</p>
+          </section>
+        )}
 
-          <div className="flex-grow bg-opacity-70 bg-slate-600 rounded-br-2xl p-4 relative">
-            <div className="w-full p-2 flex items-center">
+        <div className="flex-grow rounded-2xl bg-slate-700/90 p-4">
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void loadWeather(searchedText);
+          }} role="search" className="p-2">
+            <label htmlFor="weather-search" className="mb-1 block text-sm font-medium text-white">
+              City or coordinates
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
               <input
+                id="weather-search"
                 value={searchedText}
-                type="text"
+                type="search"
+                maxLength={120}
                 onChange={(event) => setSearchedText(event.target.value)}
-                className="text-gray-100 flex-grow bg-transparent border rounded-md px-2 py-1 border-gray-100"
-                placeholder="Search here"
+                className="min-w-0 flex-grow rounded-md border border-gray-100 bg-transparent px-2 py-1 text-gray-100"
+                placeholder="e.g. Hà Nội"
               />
-              <button
-                onClick={() => void loadWeather(searchedText)}
-                className="py-1 px-4 ml-2 bg-white text-amber-600 rounded"
-              >
+              <button type="submit" className="rounded bg-white px-3 py-1 text-amber-800">
                 Search
               </button>
               <button
+                type="button"
                 onClick={getUserCoordinates}
-                className="py-1 px-4 ml-2 bg-orange-500 text-white rounded-md hover:bg-orange-600 transition duration-300"
+                disabled={locationLoading}
+                className="rounded-md bg-orange-700 px-3 py-1 text-white hover:bg-orange-800 disabled:opacity-60"
               >
-                Location
+                Use my location
               </button>
             </div>
+            {weatherLoading && <p role="status" className="mt-2 text-sm text-white">Loading weather…</p>}
+            {locationLoading && <p role="status" className="mt-2 text-sm text-white">Finding your location…</p>}
+            {weatherError && (
+              <div role="alert" className="mt-2 text-sm text-white">
+                {weatherError}{" "}
+                <button type="button" className="underline" onClick={() => void loadWeather(lastQuery.current)}>
+                  Retry weather
+                </button>
+              </div>
+            )}
+            {locationError && <p role="alert" className="mt-2 text-sm text-white">{locationError}</p>}
+          </form>
 
-            <div className="my-4 p-2">
-              <p className="font-light text-white">Recent search</p>
-              <hr />
-              <div className="my-3  flex flex-col gap-2">
-                {recentSearch.map((place: string) => (
-                  <p
-                    onClick={() => void loadWeather(place)}
-                    key={place}
-                    className="cursor-pointer text-gray-100 bg-gray-700 bg-opacity-40 px-3 py-1 rounded hover:bg-gray-200 hover:text-amber-700 hover:scale-105 duration-300"
+          <div className="my-4 p-2">
+            <h2 className="font-medium text-white">Suggested cities</h2>
+            <ul className="my-3 flex flex-col gap-2">
+              {recentSearch.map((place) => (
+                <li key={place}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchedText(place);
+                      void loadWeather(place);
+                    }}
+                    className="w-full rounded bg-slate-800 px-3 py-1 text-left text-gray-100 hover:bg-gray-100 hover:text-amber-800"
                   >
                     {place}
-                  </p>
-                ))}
-              </div>
-            </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
-      )}
+      </div>
     </main>
   );
 }
